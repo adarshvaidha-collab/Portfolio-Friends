@@ -399,12 +399,234 @@ function TradeModal({onSave,onCancel}){
 }
 
 // -- MAIN APP --------------------------------------------------
+
+// -- CSV IMPORT MODAL -----------------------------------------
+function CsvImportModal({onImport, onCancel}){
+  const [file,setFile]=useState(null);
+  const [preview,setPreview]=useState([]);
+  const [error,setError]=useState("");
+  const [loading,setLoading]=useState(false);
+  const [broker,setBroker]=useState("t212");
+
+  const parseT212=(text)=>{
+    const lines=text.trim().split("\n");
+    const header=lines[0].split(",").map(h=>h.trim().replace(/"/g,"").toLowerCase());
+    const trades=[];
+    for(let i=1;i<lines.length;i++){
+      const raw=lines[i];
+      if(!raw.trim())continue;
+      // Handle quoted CSV fields
+      const cols=[];
+      let cur="",inQ=false;
+      for(const ch of raw){
+        if(ch==='"')inQ=!inQ;
+        else if(ch===","&&!inQ){cols.push(cur.trim());cur="";}
+        else cur+=ch;
+      }
+      cols.push(cur.trim());
+      const row={};
+      header.forEach((h,i)=>row[h]=cols[i]||"");
+      // T212 columns: action, time, ticker, name, shares, price/share, currency, total
+      const action=(row["action"]||"").toLowerCase();
+      if(!action.includes("buy")&&!action.includes("sell"))continue;
+      const ticker=(row["ticker"]||row["isin"]||"").replace(/"/g,"").trim();
+      if(!ticker)continue;
+      const shares=parseFloat(row["no. of shares"]||row["shares"]||"0");
+      const price=parseFloat(row["price / share"]||row["price"]||"0");
+      const currency=(row["currency (price / share)"]||row["currency"]||"USD").replace(/"/g,"").trim();
+      const date=(row["time"]||"").split(" ")[0]||new Date().toISOString().slice(0,10);
+      const total=parseFloat(row["total (gbp)"]||row["total"]||"0");
+      if(!shares||!price)continue;
+      trades.push({
+        ticker:ticker.toUpperCase(),
+        act:action.includes("buy")?"BUY":"SELL",
+        shares,
+        price,
+        currency:currency||"USD",
+        date,
+        total:Math.abs(total)||shares*price*(currency==="GBP"?1:1/1.3465),
+        acct:"ISA",
+        notes:"Imported from T212",
+        source:"csv"
+      });
+    }
+    return trades;
+  };
+
+  const parseKraken=(text)=>{
+    const lines=text.trim().split("\n");
+    const header=lines[0].split(",").map(h=>h.trim().replace(/"/g,"").toLowerCase());
+    const trades=[];
+    for(let i=1;i<lines.length;i++){
+      const cols=lines[i].split(",").map(c=>c.trim().replace(/"/g,""));
+      const row={};
+      header.forEach((h,i2)=>row[h]=cols[i2]||"");
+      const type=(row["type"]||"").toLowerCase();
+      if(type!=="buy"&&type!=="sell")continue;
+      const asset=(row["asset"]||row["pair"]||"").replace("XBT","BTC").replace(".S","");
+      if(!asset)continue;
+      const ticker=asset.includes("GBP")?asset.replace("GBP",""):asset.replace("USD","");
+      const vol=parseFloat(row["vol"]||row["amount"]||"0");
+      const price=parseFloat(row["price"]||"0");
+      const time=(row["time"]||"").split(" ")[0];
+      if(!vol||!price)continue;
+      trades.push({
+        ticker:ticker.toUpperCase()||"SOL",
+        act:type==="buy"?"BUY":"SELL",
+        shares:vol,
+        price,
+        currency:"GBP",
+        date:time||new Date().toISOString().slice(0,10),
+        total:vol*price,
+        acct:"Crypto",
+        notes:"Imported from Kraken",
+        source:"csv"
+      });
+    }
+    return trades;
+  };
+
+  const handleFile=async(f)=>{
+    setFile(f);
+    setError("");
+    const text=await f.text();
+    try{
+      const parsed=broker==="t212"?parseT212(text):parseKraken(text);
+      if(parsed.length===0){setError("No trades found. Make sure you selected the right broker format and the file has trade data.");return;}
+      setPreview(parsed.slice(0,5));
+      setLoading(false);
+    }catch(e){
+      setError("Could not parse file: "+e.message);
+    }
+  };
+
+  const handleImport=async()=>{
+    if(!file)return;
+    setLoading(true);
+    const text=await file.text();
+    const parsed=broker==="t212"?parseT212(text):parseKraken(text);
+    onImport(parsed);
+  };
+
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.75)",zIndex:200,display:"flex",alignItems:"center",justifyContent:"center",padding:20,backdropFilter:"blur(4px)"}}>
+      <div style={{background:D.panel,borderRadius:20,padding:28,width:"100%",maxWidth:560,boxShadow:D.s3,border:"1px solid "+D.border,maxHeight:"90vh",overflowY:"auto"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+          <div>
+            <div style={{fontSize:16,fontWeight:700,color:D.text}}>Import from CSV</div>
+            <div style={{fontSize:12,color:D.text3,marginTop:3}}>Upload your broker export file</div>
+          </div>
+          <button onClick={onCancel} style={{background:"none",border:"none",cursor:"pointer",color:D.text3,fontSize:18,padding:4}}>x</button>
+        </div>
+
+        {/* Broker selector */}
+        <div style={{marginBottom:16}}>
+          <div style={{fontSize:11,color:D.text3,marginBottom:8,fontWeight:500}}>Broker</div>
+          <div style={{display:"flex",gap:8}}>
+            {[["t212","Trading 212"],["kraken","Kraken"]].map(([k,l])=>(
+              <button key={k} onClick={()=>{setBroker(k);setPreview([]);setError("");setFile(null);}}
+                style={{flex:1,padding:"10px",borderRadius:10,border:"1px solid "+(broker===k?D.indigo:D.border),background:broker===k?D.indigoBg:"transparent",color:broker===k?D.indigo:D.text3,fontSize:12,fontWeight:broker===k?600:400,cursor:"pointer"}}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* How to export instructions */}
+        <div style={{background:D.panel2,borderRadius:10,padding:"12px 14px",marginBottom:16,border:"1px solid "+D.border}}>
+          <div style={{fontSize:11,fontWeight:600,color:D.text,marginBottom:8}}>
+            {broker==="t212"?"How to export from Trading 212:":"How to export from Kraken:"}
+          </div>
+          {broker==="t212"?(
+            <ol style={{paddingLeft:16,display:"flex",flexDirection:"column",gap:4}}>
+              {["Open T212 app or website","Tap the clock/history icon","Tap Export","Select date range (All time)","Download CSV"].map((s,i)=>(
+                <li key={i} style={{fontSize:11,color:D.text3,lineHeight:1.5}}>{s}</li>
+              ))}
+            </ol>
+          ):(
+            <ol style={{paddingLeft:16,display:"flex",flexDirection:"column",gap:4}}>
+              {["Go to kraken.com","Account - History - Ledger","Export - CSV","Download file"].map((s,i)=>(
+                <li key={i} style={{fontSize:11,color:D.text3,lineHeight:1.5}}>{s}</li>
+              ))}
+            </ol>
+          )}
+        </div>
+
+        {/* Account type selector */}
+        <div style={{marginBottom:16}}>
+          <div style={{fontSize:11,color:D.text3,marginBottom:8,fontWeight:500}}>Import to account</div>
+          <select onChange={e=>{
+            if(preview.length>0)setPreview(prev=>prev.map(t=>({...t,acct:e.target.value})));
+          }} style={{width:"100%",padding:"10px 12px",borderRadius:8,border:"1px solid "+D.border,background:D.panel2,color:D.text,fontSize:13,outline:"none"}}>
+            {ACCT_TYPES.map(t=><option key={t}>{t}</option>)}
+          </select>
+        </div>
+
+        {/* File upload */}
+        <div
+          onClick={()=>document.getElementById("csvInput").click()}
+          onDragOver={e=>{e.preventDefault();e.currentTarget.style.borderColor=D.indigo;}}
+          onDragLeave={e=>e.currentTarget.style.borderColor=D.border}
+          onDrop={e=>{e.preventDefault();e.currentTarget.style.borderColor=D.border;const f=e.dataTransfer.files[0];if(f)handleFile(f);}}
+          style={{border:"2px dashed "+(file?D.indigo:D.border),borderRadius:12,padding:"28px",textAlign:"center",cursor:"pointer",marginBottom:16,transition:"border .2s",background:file?D.indigoBg:"transparent"}}>
+          <input id="csvInput" type="file" accept=".csv" style={{display:"none"}} onChange={e=>{if(e.target.files[0])handleFile(e.target.files[0]);}}/>
+          {file?(
+            <div>
+              <div style={{fontSize:24,marginBottom:8}}>-</div>
+              <div style={{fontSize:13,fontWeight:600,color:D.indigo}}>{file.name}</div>
+              <div style={{fontSize:11,color:D.text3,marginTop:4}}>{preview.length>0?preview.length+"+ trades detected":"Processing..."}</div>
+            </div>
+          ):(
+            <div>
+              <div style={{fontSize:32,marginBottom:8}}>-</div>
+              <div style={{fontSize:13,fontWeight:500,color:D.text2}}>Drop CSV file here or click to browse</div>
+              <div style={{fontSize:11,color:D.text4,marginTop:4}}>Supports Trading 212 and Kraken exports</div>
+            </div>
+          )}
+        </div>
+
+        {error&&<div style={{background:D.redBg,border:"1px solid "+D.redBd,borderRadius:8,padding:"10px 14px",marginBottom:16,fontSize:12,color:D.red}}>{error}</div>}
+
+        {/* Preview */}
+        {preview.length>0&&(
+          <div style={{marginBottom:16}}>
+            <div style={{fontSize:11,fontWeight:600,color:D.text,marginBottom:8}}>Preview (first 5 trades)</div>
+            <div style={{borderRadius:8,border:"1px solid "+D.border,overflow:"hidden"}}>
+              <div style={{display:"grid",gridTemplateColumns:"60px 50px 70px 70px 80px",padding:"7px 12px",background:D.panel2,borderBottom:"1px solid "+D.border}}>
+                {["Ticker","Side","Shares","Price","Date"].map(h=><div key={h} style={{fontSize:9,color:D.text4,fontWeight:600,textTransform:"uppercase"}}>{h}</div>)}
+              </div>
+              {preview.map((t,i)=>(
+                <div key={i} style={{display:"grid",gridTemplateColumns:"60px 50px 70px 70px 80px",padding:"7px 12px",borderBottom:i<preview.length-1?"1px solid "+D.border:"none",background:i%2?D.panel2:D.panel}}>
+                  <div style={{fontSize:11,fontWeight:600,color:D.indigo}}>{t.ticker}</div>
+                  <div style={{fontSize:10,padding:"1px 6px",borderRadius:20,background:t.act==="BUY"?D.greenBg:D.redBg,color:t.act==="BUY"?D.green:D.red,border:"1px solid "+(t.act==="BUY"?D.greenBd:D.redBd),fontWeight:600,width:"fit-content",height:"fit-content"}}>{t.act}</div>
+                  <div style={{fontFamily:D.mono,fontSize:10,color:D.text2}}>{t.shares.toFixed(2)}</div>
+                  <div style={{fontFamily:D.mono,fontSize:10,color:D.text2}}>{t.currency==="GBP"?"£":"$"}{t.price.toFixed(2)}</div>
+                  <div style={{fontFamily:D.mono,fontSize:10,color:D.text3}}>{t.date}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div style={{display:"flex",gap:10}}>
+          <button onClick={onCancel} style={{flex:1,padding:"11px",borderRadius:10,border:"1px solid "+D.border,background:"transparent",color:D.text3,fontSize:13,fontWeight:500,cursor:"pointer"}}>Cancel</button>
+          <button onClick={handleImport} disabled={!file||preview.length===0||loading}
+            style={{flex:2,padding:"11px",borderRadius:10,border:"none",background:file&&preview.length>0?"linear-gradient(135deg,#6366F1,#8B5CF6)":D.panel2,color:file&&preview.length>0?D.text:D.text4,fontSize:13,fontWeight:600,cursor:file&&preview.length>0?"pointer":"default",boxShadow:file&&preview.length>0?"0 0 20px rgba(99,102,241,0.3)":"none"}}>
+            {loading?"Importing...":"Import "+preview.length+"+ Trades"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App(){
   const [session,setSession]=useState(null);
   const [loading,setLoading]=useState(true);
   const [trades,setTrades]=useState([]);
   const [tab,setTab]=useState("common");
   const [showTrade,setShowTrade]=useState(false);
+  const [showCsvImport,setShowCsvImport]=useState(false);
   const [livePrices,setLivePrices]=useState({});
   const [priceStatus,setPriceStatus]=useState("loading");
   const [lastUpdated,setLastUpdated]=useState(null);
@@ -468,7 +690,54 @@ export default function App(){
     loadTrades();
   };
 
-  const deleteTrade=async(id)=>{
+  const importFromCsv=async(parsedTrades)=>{
+    if(!session||!parsedTrades.length)return;
+    // Calculate P&L for sells during import
+    const sorted=[...parsedTrades].sort((a,b)=>a.date>b.date?1:-1);
+    const costBasis={};
+    const withPnL=sorted.map(t=>{
+      const key=t.ticker+"|"+t.acct;
+      const toGBP=t.currency==="GBP"?1:1/FX;
+      if(t.act==="BUY"){
+        if(!costBasis[key])costBasis[key]={shares:0,totalCost:0};
+        costBasis[key].shares+=t.shares;
+        costBasis[key].totalCost+=t.shares*t.price*toGBP;
+        return{...t,pnl:null};
+      } else {
+        const cb=costBasis[key];
+        let pnl=null;
+        if(cb&&cb.shares>0){
+          const avgCost=cb.totalCost/cb.shares;
+          pnl=(t.price*toGBP-avgCost)*t.shares;
+          cb.shares-=t.shares;
+          cb.totalCost=Math.max(0,cb.totalCost-t.shares*avgCost);
+        }
+        return{...t,pnl};
+      }
+    });
+    // Batch insert
+    const rows=withPnL.map(t=>({
+      user_id:session.user.id,
+      ticker:t.ticker,
+      acct:t.acct,
+      act:t.act,
+      shares:t.shares,
+      price:t.price,
+      currency:t.currency||"USD",
+      total:t.total||t.shares*t.price*(t.currency==="GBP"?1:1/FX),
+      pnl:t.pnl,
+      date:t.date,
+      notes:t.notes||"CSV import",
+    }));
+    // Insert in batches of 50
+    for(let i=0;i<rows.length;i+=50){
+      await supabase.from("trades").insert(rows.slice(i,i+50));
+    }
+    setShowCsvImport(false);
+    loadTrades();
+  };
+
+    const deleteTrade=async(id)=>{
     await supabase.from("trades").delete().eq("id",id);
     loadTrades();
   };
@@ -718,11 +987,18 @@ export default function App(){
                 <div style={{fontFamily:D.mono,fontWeight:700,fontSize:13,color:analytics.totalRealisedPnL>=0?D.green:D.red}}>{analytics.totalRealisedPnL>=0?"+":""}{gbp(analytics.totalRealisedPnL)}</div>
               </div>
             </>}
-            <button onClick={()=>setShowTrade(true)}
-              style={{padding:"8px 18px",borderRadius:8,border:"none",background:"linear-gradient(135deg,#6366F1,#8B5CF6)",color:"white",fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",gap:6,boxShadow:"0 0 20px rgba(99,102,241,0.3)",animation:"glow 3s ease-in-out infinite"}}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14"/></svg>
-              Log Trade
-            </button>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={()=>setShowCsvImport(true)}
+                style={{padding:"8px 16px",borderRadius:8,border:"1px solid "+D.indigo,background:D.indigoBg,color:D.indigo,fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",gap:6}}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+                Import CSV
+              </button>
+              <button onClick={()=>setShowTrade(true)}
+                style={{padding:"8px 18px",borderRadius:8,border:"none",background:"linear-gradient(135deg,#6366F1,#8B5CF6)",color:"white",fontSize:12,fontWeight:600,cursor:"pointer",display:"flex",alignItems:"center",gap:6,boxShadow:"0 0 20px rgba(99,102,241,0.3)",animation:"glow 3s ease-in-out infinite"}}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14"/></svg>
+                Log Trade
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1087,6 +1363,7 @@ export default function App(){
       </div>
 
       {showTrade&&<TradeModal onSave={saveTrade} onCancel={()=>setShowTrade(false)}/>}
+      {showCsvImport&&<CsvImportModal onImport={importFromCsv} onCancel={()=>setShowCsvImport(false)}/>}
     </div>
   );
 }
