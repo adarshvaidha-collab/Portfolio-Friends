@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { D, ACCT_TYPES, FX, gbp, gbpD } from "./theme.js";
 
 const MUTED = "#94A3B8";
@@ -248,26 +248,6 @@ function TargetEditor({targets,onChange}){
 }
 
 // -- LINKED ACCOUNTS -------------------------------------------
-// status: loading | linked | not_configured | not_owner | error
-function useTrading212(token){
-  const [state,setState]=useState({status:"loading",accounts:[]});
-  const tokenRef=useRef(token);
-  tokenRef.current=token;
-  const refresh=useCallback(async()=>{
-    try{
-      const r=await fetch("/api/trading212",{headers:{Authorization:"Bearer "+tokenRef.current},signal:AbortSignal.timeout(25000)});
-      if(!r.ok)throw new Error();
-      const d=await r.json();
-      setState({status:d.status,accounts:d.accounts||[],at:new Date()});
-    }catch{
-      // Keep the last good figures, but say they're out of date
-      setState(s=>s.accounts.length?{...s,stale:true}:{status:"error",accounts:[]});
-    }
-  },[]);
-  useEffect(()=>{refresh();const id=setInterval(refresh,60000);return()=>clearInterval(id);},[refresh]);
-  return{...state,refresh};
-}
-
 function Accounts({link,rows,money,cash,onCash,hide}){
   const text={
     loading:"Checking Trading 212…",
@@ -322,9 +302,8 @@ function Reviews({holdings,tags,onOpen,patreon,onPatreon}){
 }
 
 // -- PAGE ------------------------------------------------------
-export default function PortfolioReview({userId,token,tradePositions,livePrices,liveRate,tradesLoaded,pricesIn,hide,setHide}){
+export default function PortfolioReview({userId,link,tradePositions,livePrices,liveRate,tradesLoaded,pricesIn,hide,setHide}){
   const key="review:"+userId;
-  const link=useTrading212(token);
   const [state,setState]=useState(()=>load(key));
   const [saveError,setSaveError]=useState(false);
   const [view,setView]=useState("holding");
@@ -422,8 +401,6 @@ export default function PortfolioReview({userId,token,tradePositions,livePrices,
     </div>
     {saveError&&<p role="alert" style={{color:D.amber,fontSize:13,marginBottom:12}}>Your changes couldn't be saved in this browser. They'll be lost when you close the page.</p>}
     {pricesIn&&logged.length>0&&!liveRate&&<p style={{color:D.amber,fontSize:13,marginBottom:12}}>No live exchange rate, so $ prices convert at {FX}. Today's value won't be added to your history.</p>}
-    {failed.map(a=><p key={a.acct} role="alert" style={{color:D.amber,fontSize:13,marginBottom:12}}>Couldn't load your {a.acct} account: {a.error}. It's missing from the totals below.</p>)}
-    {link.stale&&<p role="alert" style={{color:D.amber,fontSize:13,marginBottom:12}}>Couldn't refresh Trading 212. Showing figures from {link.at.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"})}.</p>}
     {unpriced.length>0&&<p style={{color:D.amber,fontSize:13,marginBottom:12}}>No live price for {unpriced.join(", ")}. Totals use your last buy price instead.</p>}
 
     <div style={grid(170)}>

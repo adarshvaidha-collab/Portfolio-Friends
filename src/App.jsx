@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { D, ACCT_TYPES, ACCT_COLORS, fmt, gbp, gbpD, pct, FX } from "./theme.js";
 import PortfolioReview from "./PortfolioReview.jsx";
+import useTrading212 from "./useTrading212.js";
 
 const SUPABASE_URL = "https://ckaprfsaaivcreswgppr.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNrYXByZnNhYWl2Y3Jlc3dncHByIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk5NzA2MzMsImV4cCI6MjA5NTU0NjYzM30._qrFkoM6-CQBOH9KgFSa7NxuPncRtISKC09-iNWKD44";
@@ -240,6 +241,10 @@ function Bars({data,vk,lk,neg,ck,h=100}){
   );
 }
 
+const dayStyle = c => c==null
+  ? {background:"transparent",color:D.text3,border:"1px solid "+D.border}
+  : {background:c>=0?D.greenBg:D.redBg,color:c>=0?D.green:D.red,border:"1px solid "+(c>=0?D.greenBd:D.redBd)};
+
 // -- STAT CARD -------------------------------------------------
 function Kpi({label,value,sub,color,accent,size,glow}){
   return(
@@ -252,6 +257,21 @@ function Kpi({label,value,sub,color,accent,size,glow}){
       {sub&&<div style={{fontSize:10,color:D.text3,marginTop:5,fontFamily:D.sans}}>{sub}</div>}
     </div>
   );
+}
+
+// -- TRADING 212 NOTICES ---------------------------------------
+function LinkNotices({link,hidden}){
+  const time=link.at?.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+  const {loading,count,errors}=link.sync;
+  const notes=[
+    ...link.accounts.filter(a=>a.error).map(a=>[D.amber,`Couldn't load your ${a.acct} account: ${a.error}. It's missing from the totals.`]),
+    link.stale&&[D.amber,`Couldn't refresh Trading 212. Showing figures from ${time}.`],
+    ...errors.map(e=>[D.amber,`Couldn't load your full ${e.acct} trade history: ${e.message}. Closed P&L and transactions may be incomplete.`]),
+    loading&&[D.text2,`Loading your Trading 212 trade history${count?`, ${count} trades so far`:""}. Closed P&L and transactions will update when it's done.`],
+    hidden>0&&[D.text2,`${hidden} logged ${hidden===1?"trade is":"trades are"} hidden because Trading 212 now covers ${hidden===1?"that account":"those accounts"}.`],
+  ].filter(Boolean);
+  if(!notes.length)return null;
+  return <div role="status" style={{marginBottom:14}}>{notes.map(([c,t])=><p key={t} style={{color:c,fontSize:13,lineHeight:1.6}}>{t}</p>)}</div>;
 }
 
 // -- TRADE LOG MODAL -------------------------------------------
@@ -606,6 +626,16 @@ export default function App(){
     setTradesLoaded(!error);
   };
 
+  // Linked accounts replace trades logged against the same account, so nothing counts twice
+  const link=useTrading212(session?.access_token,session?.user.id);
+  const linkedAccts=link.accounts.map(a=>a.acct).join();
+  const loggedTrades=useMemo(()=>{
+    const covered=linkedAccts.split(",");
+    return trades.filter(t=>!covered.includes(t.acct));
+  },[trades,linkedAccts]);
+  const allTrades=useMemo(()=>[...loggedTrades,...linkedAccts.split(",").flatMap(a=>link.orders[a]||[])]
+    .sort((a,b)=>(a.at||a.date).localeCompare(b.at||b.date)),[loggedTrades,linkedAccts,link.orders]);
+
   // Auto P&L calculation on SELL
   const saveTrade=async(form)=>{
     const shares=parseFloat(form.shares);
@@ -707,8 +737,10 @@ export default function App(){
     return d>=1&&d<=5&&m>=570&&m<960;
   };
 
+  // Linked holdings already have values; their US quotes only supply today's change
+  const priceTickers=[...new Set([...loggedTrades.map(t=>t.ticker),...link.accounts.flatMap(a=>a.positions).filter(p=>p.us).map(p=>p.ticker)])].sort().join();
   const fetchPrices=useCallback(async()=>{
-    const tickers=[...new Set(trades.map(t=>t.ticker))];
+    const tickers=priceTickers.split(",").filter(Boolean);
     if(!tickers.length)return;
     const results={};
     let rate=null;
@@ -738,17 +770,17 @@ export default function App(){
     }));
     if(Object.keys(results).length){if(rate)setLiveRate(rate);setLivePrices(results);setLastUpdated(new Date());setPriceStatus(isMarketOpen()?"live":"closed");}
     else setPriceStatus("error");
-  },[trades]);
+  },[priceTickers]);
 
   useEffect(()=>{
-    if(trades.length){fetchPrices();const id=setInterval(fetchPrices,30000);return()=>clearInterval(id);}
-  },[trades,fetchPrices]);
+    if(priceTickers){fetchPrices();const id=setInterval(fetchPrices,30000);return()=>clearInterval(id);}
+  },[priceTickers,fetchPrices]);
 
   // -- ANALYTICS (auto-calculated from trades) ------------------
   const analytics=useMemo(()=>{
     // Build open positions from trade history
     const pos={};
-    trades.forEach(t=>{
+    loggedTrades.forEach(t=>{
       const key=t.ticker+"|"+t.acct;
       if(!pos[key])pos[key]={ticker:t.ticker,acct:t.acct,currency:t.currency,shares:0,totalCostGBP:0,buys:[],sells:[]};
       const toGBP=t.currency==="GBP"?1:1/FX;
@@ -763,7 +795,7 @@ export default function App(){
     });
 
     // Open positions with live prices
-    const openPos=Object.values(pos).filter(p=>p.shares>0.001).map(p=>{
+    const loggedPos=Object.values(pos).filter(p=>p.shares>0.001).map(p=>{
       const live=livePrices[p.ticker];
       const avgCostGBP=p.shares>0?p.totalCostGBP/p.buys.reduce((s,b)=>s+b.shares,0):0;
       const toGBP=p.currency==="GBP"?1:1/FX;
@@ -775,12 +807,20 @@ export default function App(){
       const costBasisGBP=p.shares*avgCostGBP;
       const openPnL=liveValueGBP-costBasisGBP;
       const openPct=costBasisGBP>0?openPnL/costBasisGBP*100:0;
-      const changePct=live?.changePct||0;
+      const changePct=live?.changePct??null;
       return{...p,avgCostGBP,livePrice,liveValueGBP,costBasisGBP,openPnL,openPct,changePct};
     });
 
+    // Linked accounts: Trading 212's own GBP value and cost
+    const linkedPos=link.accounts.flatMap(a=>a.positions).map(p=>{
+      const openPnL=p.liveValueGBP-p.costBasisGBP;
+      return{...p,currency:"GBP",avgCostGBP:p.costBasisGBP/p.shares,livePrice:p.liveValueGBP/p.shares,openPnL,
+        openPct:p.costBasisGBP>0?openPnL/p.costBasisGBP*100:0,changePct:p.us?livePrices[p.ticker]?.changePct??null:null};
+    });
+    const openPos=[...linkedPos,...loggedPos].sort((a,b)=>b.liveValueGBP-a.liveValueGBP);
+
     // Closed P&L from trade history
-    const sells=trades.filter(t=>t.act==="SELL"&&t.pnl!=null);
+    const sells=allTrades.filter(t=>t.act==="SELL"&&t.pnl!=null);
     const wins=sells.filter(t=>t.pnl>0);
     const losses=sells.filter(t=>t.pnl<0);
     const totalRealisedPnL=sells.reduce((s,t)=>s+(t.pnl||0),0);
@@ -794,7 +834,7 @@ export default function App(){
     const totalCost=openPos.reduce((s,p)=>s+p.costBasisGBP,0);
     const totalOpenPnL=openPos.reduce((s,p)=>s+p.openPnL,0);
     const totalOpenPct=totalCost>0?totalOpenPnL/totalCost*100:0;
-    const totalInvested=trades.filter(t=>t.act==="BUY").reduce((s,t)=>s+t.total,0);
+    const totalInvested=allTrades.filter(t=>t.act==="BUY").reduce((s,t)=>s+t.total,0);
     const totalPnL=totalOpenPnL+totalRealisedPnL;
 
     // By account
@@ -809,18 +849,18 @@ export default function App(){
 
     // Monthly P&L
     const monthly={};
-    trades.filter(t=>t.pnl!=null).forEach(t=>{
+    allTrades.filter(t=>t.pnl!=null).forEach(t=>{
       const m=t.date.slice(0,7);
       monthly[m]=(monthly[m]||0)+(t.pnl||0);
     });
-    const monthlyArr=Object.entries(monthly).sort().map(([m,v])=>({m:m.slice(5),v}));
+    const monthlyArr=Object.entries(monthly).sort().slice(-12).map(([m,v])=>({m:m.slice(5),v}));
 
     // Best/worst trade
     const best=sells.reduce((b,t)=>(!b||t.pnl>b.pnl)?t:b,null);
     const worst=sells.reduce((b,t)=>(!b||t.pnl<b.pnl)?t:b,null);
 
     return{openPos,byAcct,sells,wins,losses,totalRealisedPnL,winRate,avgWin,avgLoss,profitFactor,totalValue,totalCost,totalOpenPnL,totalOpenPct,totalInvested,totalPnL,monthlyArr,best,worst};
-  },[trades,livePrices,usdRate]);
+  },[loggedTrades,allTrades,link.accounts,livePrices,usdRate]);
 
   const css=`
     @import url(https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap);
@@ -850,6 +890,7 @@ export default function App(){
   const userName=user.user_metadata?.full_name||user.email?.split("@")[0]||"Investor";
   const initials=userName.split(" ").map(n=>n[0]).join("").toUpperCase().slice(0,2);
 
+  const hasData=allTrades.length>0||analytics.openPos.length>0;
   const TABS=["common","review","diversification","performance","growth","metrics","transactions"];
 
   return(
@@ -978,15 +1019,19 @@ export default function App(){
         {/* Content */}
         <div style={{flex:1,overflowY:"auto",padding:"24px"}}>
 
+          <LinkNotices link={link} hidden={trades.length-loggedTrades.length}/>
+
           {/* Empty state */}
           {tab==="review"&&(
-            <PortfolioReview key={user.id} userId={user.id} token={session.access_token} tradePositions={analytics.openPos}
+            <PortfolioReview key={user.id} userId={user.id} link={link} tradePositions={analytics.openPos}
               livePrices={livePrices} liveRate={liveRate} tradesLoaded={tradesLoaded}
               pricesIn={priceStatus==="live"||priceStatus==="closed"}
               hide={hideAmounts} setHide={setHideAmounts}/>
           )}
 
-          {trades.length===0&&tab!=="review"&&(
+          {tab!=="review"&&!hasData&&link.status==="loading"&&<p style={{color:D.text2,fontSize:13}}>Loading your accounts…</p>}
+
+          {!hasData&&link.status!=="loading"&&tab!=="review"&&(
             <div style={{background:D.panel,borderRadius:16,border:"1px solid "+D.border,padding:"80px 40px",textAlign:"center",boxShadow:D.s2}}>
               <div style={{width:64,height:64,borderRadius:16,background:"linear-gradient(135deg,#6366F1,#8B5CF6)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 20px",boxShadow:"0 0 30px rgba(99,102,241,0.4)"}}>
                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2"><path d="M12 5v14M5 12h14"/></svg>
@@ -1000,7 +1045,7 @@ export default function App(){
             </div>
           )}
 
-          {trades.length>0&&<>
+          {hasData&&<>
 
           {/* ===== COMMON ===== */}
           {tab==="common"&&(
@@ -1042,8 +1087,8 @@ export default function App(){
                         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                           <div style={{display:"flex",alignItems:"center",gap:6}}>
                             <span style={{fontFamily:D.mono,fontSize:10,color:D.text2}}>{p.currency==="GBP"?"£":"$"}{p.livePrice.toFixed(2)}</span>
-                            <span style={{fontSize:8,padding:"1px 6px",borderRadius:20,fontWeight:600,background:p.changePct>=0?D.greenBg:D.redBg,color:p.changePct>=0?D.green:D.red,border:"1px solid "+(p.changePct>=0?D.greenBd:D.redBd)}}>
-                              {p.changePct>=0?"+":""}{p.changePct.toFixed(2)}%
+                            <span style={{fontSize:8,padding:"1px 6px",borderRadius:20,fontWeight:600,...dayStyle(p.changePct)}}>
+                              {p.changePct==null?"–":pct(p.changePct)}
                             </span>
                           </div>
                           <span style={{fontSize:9,color:D.text3,fontFamily:D.mono}}>Avg {p.currency==="GBP"?"£":"$"}{p.avgCostGBP.toFixed(2)}</span>
@@ -1145,12 +1190,12 @@ export default function App(){
                   </div>
                   {analytics.best&&<div style={{background:D.panel,borderRadius:10,border:"1px solid "+D.greenBd,padding:"14px 16px",boxShadow:"0 0 15px "+D.green+"15"}}>
                     <div style={{fontSize:9,color:D.green,textTransform:"uppercase",letterSpacing:"0.1em",fontWeight:600,marginBottom:5}}>Best Trade</div>
-                    <div style={{fontFamily:D.mono,fontWeight:700,fontSize:20,color:D.green}}>+{gbp(analytics.best.pnl)}</div>
+                    <div style={{fontFamily:D.mono,fontWeight:700,fontSize:20,color:D.green}}>{analytics.best.pnl>0?"+":""}{gbpD(analytics.best.pnl)}</div>
                     <div style={{fontSize:10,color:D.text3,marginTop:4}}>{analytics.best.ticker} / {analytics.best.date}</div>
                   </div>}
                   {analytics.worst&&<div style={{background:D.panel,borderRadius:10,border:"1px solid "+D.redBd,padding:"14px 16px",boxShadow:"0 0 15px "+D.red+"15"}}>
                     <div style={{fontSize:9,color:D.red,textTransform:"uppercase",letterSpacing:"0.1em",fontWeight:600,marginBottom:5}}>Worst Trade</div>
-                    <div style={{fontFamily:D.mono,fontWeight:700,fontSize:20,color:D.red}}>{gbp(analytics.worst.pnl)}</div>
+                    <div style={{fontFamily:D.mono,fontWeight:700,fontSize:20,color:D.red}}>{gbpD(analytics.worst.pnl)}</div>
                     <div style={{fontSize:10,color:D.text3,marginTop:4}}>{analytics.worst.ticker} / {analytics.worst.date}</div>
                   </div>}
                 </div>
@@ -1177,8 +1222,8 @@ export default function App(){
                     <div style={{display:"flex",alignItems:"center",fontFamily:D.mono,fontSize:11,color:p.openPnL>=0?D.green:D.red}}>{p.openPnL>=0?"+":"-"}{gbp(p.openPnL)}</div>
                     <div style={{display:"flex",alignItems:"center",fontFamily:D.mono,fontSize:11,color:p.openPct>=0?D.green:D.red}}>{pct(p.openPct)}</div>
                     <div style={{display:"flex",alignItems:"center"}}>
-                      <span style={{fontSize:9,padding:"2px 7px",borderRadius:20,fontWeight:600,background:p.changePct>=0?D.greenBg:D.redBg,color:p.changePct>=0?D.green:D.red,border:"1px solid "+(p.changePct>=0?D.greenBd:D.redBd)}}>
-                        {p.changePct>=0?"+":""}{p.changePct.toFixed(2)}%
+                      <span style={{fontSize:9,padding:"2px 7px",borderRadius:20,fontWeight:600,...dayStyle(p.changePct)}}>
+                        {p.changePct==null?"–":pct(p.changePct)}
                       </span>
                     </div>
                   </div>
@@ -1252,9 +1297,9 @@ export default function App(){
                 <div style={{background:D.panel,borderRadius:14,border:"1px solid "+D.border,padding:"20px 22px",boxShadow:D.s2}}>
                   <div style={{fontSize:13,fontWeight:600,color:D.text,marginBottom:16}}>Trade Statistics</div>
                   {[
-                    {l:"Total Trades",v:String(trades.length),c:D.text},
-                    {l:"Buy Orders",v:String(trades.filter(t=>t.act==="BUY").length),c:D.green},
-                    {l:"Sell Orders",v:String(trades.filter(t=>t.act==="SELL").length),c:D.red},
+                    {l:"Total Trades",v:String(allTrades.length),c:D.text},
+                    {l:"Buy Orders",v:String(allTrades.filter(t=>t.act==="BUY").length),c:D.green},
+                    {l:"Sell Orders",v:String(allTrades.filter(t=>t.act==="SELL").length),c:D.red},
                     {l:"Win Rate",v:analytics.winRate.toFixed(1)+"%",c:analytics.winRate>=50?D.green:D.red},
                     {l:"Profit Factor",v:analytics.profitFactor?analytics.profitFactor.toFixed(2):"N/A",c:analytics.profitFactor>1?D.green:D.red},
                     {l:"Avg Win",v:gbp(analytics.avgWin),c:D.green},
@@ -1296,7 +1341,7 @@ export default function App(){
           {tab==="transactions"&&(
             <div>
               <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,marginBottom:16}}>
-                <Kpi label="Total Trades" value={String(trades.length)} color={D.text2}/>
+                <Kpi label="Total Trades" value={String(allTrades.length)} sub={allTrades.length>500?"latest 500 shown":null} color={D.text2}/>
                 <Kpi label="Realised P&L" value={(analytics.totalRealisedPnL>=0?"+":"-")+gbp(analytics.totalRealisedPnL)} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
                 <Kpi label="Win Rate" value={analytics.winRate.toFixed(1)+"%"} color={analytics.winRate>=50?D.green:D.red} accent={analytics.winRate>=50?D.green:D.red}/>
               </div>
@@ -1307,7 +1352,7 @@ export default function App(){
                   ))}
                 </div>
                 <div style={{maxHeight:520,overflowY:"auto"}}>
-                  {[...trades].reverse().map((t,i)=>(
+                  {allTrades.slice(-500).reverse().map((t,i)=>(
                     <div key={t.id} className="tr-row" style={{display:"grid",gridTemplateColumns:"90px 60px 50px 55px 80px 90px 90px 1fr",padding:"9px 20px",borderBottom:"1px solid "+D.border,background:i%2?D.panel2:D.panel,transition:"background .1s",alignItems:"center"}}>
                       <div style={{fontFamily:D.mono,fontSize:10,color:D.text3}}>{t.date}</div>
                       <div style={{fontWeight:600,fontSize:12,color:D.text}}>{t.ticker}</div>
@@ -1320,11 +1365,11 @@ export default function App(){
                       </div>
                       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                         <span style={{fontSize:10,color:D.text3,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1}}>{t.notes||"-"}</span>
-                        <button onClick={()=>{if(confirm("Delete this trade?"))deleteTrade(t.id);}}
+                        {t.source!=="t212"&&<button onClick={()=>{if(confirm("Delete this trade?"))deleteTrade(t.id);}}
                           style={{background:"none",border:"none",cursor:"pointer",color:D.text3,padding:"2px 6px",borderRadius:4,fontSize:10,flexShrink:0,marginLeft:8}}
                           onMouseEnter={e=>e.target.style.color=D.red} onMouseLeave={e=>e.target.style.color=D.text3}>
                           x
-                        </button>
+                        </button>}
                       </div>
                     </div>
                   ))}
