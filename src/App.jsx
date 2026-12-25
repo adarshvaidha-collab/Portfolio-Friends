@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { D, ACCT_TYPES, ACCT_COLORS, fmt, gbp, gbpD, pct, FX } from "./theme.js";
-import NetWorth from "./NetWorth.jsx";
+import PortfolioReview from "./PortfolioReview.jsx";
 
 const SUPABASE_URL = "https://ckaprfsaaivcreswgppr.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNrYXByZnNhYWl2Y3Jlc3dncHByIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk5NzA2MzMsImV4cCI6MjA5NTU0NjYzM30._qrFkoM6-CQBOH9KgFSa7NxuPncRtISKC09-iNWKD44";
@@ -850,7 +850,7 @@ export default function App(){
   const userName=user.user_metadata?.full_name||user.email?.split("@")[0]||"Investor";
   const initials=userName.split(" ").map(n=>n[0]).join("").toUpperCase().slice(0,2);
 
-  const TABS=["common","networth","diversification","performance","growth","metrics","transactions"];
+  const TABS=["common","review","diversification","performance","growth","metrics","transactions"];
 
   return(
     <div style={{display:"flex",height:"100vh",overflow:"hidden",background:D.bg,fontFamily:D.sans}}>
@@ -875,7 +875,7 @@ export default function App(){
         </div>
 
         {/* Portfolio summary in sidebar */}
-        {!sidebarCollapsed&&analytics.totalValue>0&&!(hideAmounts&&tab==="networth")&&(
+        {!sidebarCollapsed&&analytics.totalValue>0&&tab!=="review"&&(
           <div style={{padding:"14px 14px",borderBottom:"1px solid "+D.border}}>
             <div style={{fontSize:9,color:D.text3,textTransform:"uppercase",letterSpacing:"0.1em",fontWeight:600,marginBottom:8}}>Portfolio</div>
             <div style={{fontFamily:D.mono,fontWeight:700,fontSize:18,color:D.text,letterSpacing:"-0.3px",marginBottom:4}}>{gbp(analytics.totalValue)}</div>
@@ -890,7 +890,7 @@ export default function App(){
           {!sidebarCollapsed&&<div style={{fontSize:9,color:D.text3,textTransform:"uppercase",letterSpacing:"0.1em",fontWeight:600,padding:"0 8px 8px"}}>Navigation</div>}
           {[
             {icon:"M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z",label:"Dashboard",t:"common"},
-            {icon:"M3 21h18M5 21V10m5 11V10m4 11V10m5 11V10M3 10l9-7 9 7H3z",label:"Net worth",t:"networth"},
+            {icon:"M3 21h18M5 21V10m5 11V10m4 11V10m5 11V10M3 10l9-7 9 7H3z",label:"Portfolio review",t:"review"},
             {icon:"M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z",label:"Diversification",t:"diversification"},
             {icon:"M7 12l3-3 3 3 4-4",label:"Performance",t:"performance"},
             {icon:"M13 7h8m0 0v8m0-8l-8 8-4-4-6 6",label:"Growth",t:"growth"},
@@ -927,7 +927,7 @@ export default function App(){
         <div style={{background:D.panel,borderBottom:"1px solid "+D.border,padding:"0 24px",display:"flex",alignItems:"center",justifyContent:"space-between",height:54,flexShrink:0}}>
           <div>
             <div style={{fontSize:15,fontWeight:700,color:D.text,letterSpacing:"-0.2px"}}>
-              {tab==="common"?"Dashboard":tab==="networth"?"Net worth":tab==="diversification"?"Diversification":tab==="performance"?"Performance":tab==="growth"?"Growth":tab==="metrics"?"Metrics":"Transactions"}
+              {tab==="common"?"Dashboard":tab==="review"?"Portfolio review":tab==="diversification"?"Diversification":tab==="performance"?"Performance":tab==="growth"?"Growth":tab==="metrics"?"Metrics":"Transactions"}
             </div>
             <div style={{fontSize:10,color:D.text3,marginTop:1,display:"flex",alignItems:"center",gap:8}}>
               <span>{lastUpdated?lastUpdated.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}):"--"}</span>
@@ -941,7 +941,7 @@ export default function App(){
             </div>
           </div>
           <div style={{display:"flex",alignItems:"center",gap:16}}>
-            {analytics.totalValue>0&&!(hideAmounts&&tab==="networth")&&window.innerWidth>=760&&<>
+            {analytics.totalValue>0&&tab!=="review"&&window.innerWidth>=760&&<>
               <div style={{textAlign:"right"}}>
                 <div style={{fontSize:9,color:D.text3,textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:2}}>Portfolio</div>
                 <div style={{fontFamily:D.mono,fontWeight:700,fontSize:16,color:D.text}}>{gbp(analytics.totalValue)}</div>
@@ -972,21 +972,21 @@ export default function App(){
 
         {/* Tab bar */}
         <div style={{background:D.panel,borderBottom:"1px solid "+D.border,padding:"0 24px",display:"flex",overflowX:"auto",flexShrink:0}}>
-          {TABS.map(t=><button key={t} className={"tab-btn"+(tab===t?" active":"")} onClick={()=>setTab(t)}>{t==="networth"?"Net worth":t[0].toUpperCase()+t.slice(1)}</button>)}
+          {TABS.map(t=><button key={t} className={"tab-btn"+(tab===t?" active":"")} onClick={()=>setTab(t)}>{t==="review"?"Portfolio review":t[0].toUpperCase()+t.slice(1)}</button>)}
         </div>
 
         {/* Content */}
         <div style={{flex:1,overflowY:"auto",padding:"24px"}}>
 
           {/* Empty state */}
-          {tab==="networth"&&(
-            <NetWorth key={user.id} userId={user.id} positions={analytics.openPos} livePrices={livePrices} liveRate={liveRate}
-              ready={tradesLoaded&&(!trades.length||(liveRate!=null&&(priceStatus==="live"||priceStatus==="closed")))}
+          {tab==="review"&&(
+            <PortfolioReview key={user.id} userId={user.id} token={session.access_token} tradePositions={analytics.openPos}
+              livePrices={livePrices} liveRate={liveRate} tradesLoaded={tradesLoaded}
               pricesIn={priceStatus==="live"||priceStatus==="closed"}
               hide={hideAmounts} setHide={setHideAmounts}/>
           )}
 
-          {trades.length===0&&tab!=="networth"&&(
+          {trades.length===0&&tab!=="review"&&(
             <div style={{background:D.panel,borderRadius:16,border:"1px solid "+D.border,padding:"80px 40px",textAlign:"center",boxShadow:D.s2}}>
               <div style={{width:64,height:64,borderRadius:16,background:"linear-gradient(135deg,#6366F1,#8B5CF6)",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 20px",boxShadow:"0 0 30px rgba(99,102,241,0.4)"}}>
                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2"><path d="M12 5v14M5 12h14"/></svg>
