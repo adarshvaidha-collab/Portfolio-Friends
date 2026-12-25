@@ -230,7 +230,7 @@ function Bars({data,vk,lk,neg,ck,h=100}){
             {hov===i&&<div style={{position:"absolute",top:0,background:D.panel2,border:"1px solid "+D.border2,borderRadius:8,padding:"3px 9px",fontSize:10,fontWeight:600,fontFamily:D.mono,color:col,whiteSpace:"nowrap",zIndex:10,boxShadow:D.s2}}>
               {v>=0?"+":""}{Math.abs(v)<10?v.toFixed(3):gbp(v)}
             </div>}
-            <div style={{fontSize:7,color:col,fontFamily:D.mono,fontWeight:500,marginBottom:2,transform:"rotate(-40deg)",whiteSpace:"nowrap",opacity:0.8}}>{Math.abs(v)<10?v.toFixed(2):(v>=0?"+":"")+gbp(Math.abs(v))}</div>
+            <div style={{fontSize:7,color:col,fontFamily:D.mono,fontWeight:500,marginBottom:2,transform:"rotate(-40deg)",whiteSpace:"nowrap",opacity:0.8}}>{Math.abs(v)<10?v.toFixed(2):(v>=0?"+":"-")+gbp(Math.abs(v))}</div>
             <div style={{width:"100%",height:bh,background:col,borderRadius:"3px 3px 2px 2px",opacity:hov===i?1:0.7,transition:"opacity .15s",boxShadow:hov===i?"0 0 10px "+col+"60":"none"}}/>
             <div style={{fontSize:8,color:D.text4,textAlign:"center",marginTop:4,lineHeight:1.2,fontFamily:D.sans}}>{d[lk]}</div>
           </div>
@@ -361,6 +361,7 @@ function CsvImportModal({onImport, onCancel}){
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(false);
   const [broker,setBroker]=useState("t212");
+  const [acct,setAcct]=useState("ISA");
 
   const parseT212=(text)=>{
     const lines=text.trim().split("\n");
@@ -399,7 +400,7 @@ function CsvImportModal({onImport, onCancel}){
         currency:currency||"USD",
         date,
         total:Math.abs(total)||shares*price*(currency==="GBP"?1:1/1.3465),
-        acct:"ISA",
+        acct:ACCT_TYPES.includes(row["account"])?row["account"]:null,
         notes:"Imported from T212",
         source:"csv"
       });
@@ -459,7 +460,7 @@ function CsvImportModal({onImport, onCancel}){
     setLoading(true);
     const text=await file.text();
     const parsed=broker==="t212"?parseT212(text):parseKraken(text);
-    onImport(parsed);
+    onImport(parsed.map(t=>({...t,acct:t.acct||acct})));
   };
 
   return(
@@ -509,9 +510,7 @@ function CsvImportModal({onImport, onCancel}){
         {/* Account type selector */}
         <div style={{marginBottom:16}}>
           <div style={{fontSize:11,color:D.text3,marginBottom:8,fontWeight:500}}>Import to account</div>
-          <select onChange={e=>{
-            if(preview.length>0)setPreview(prev=>prev.map(t=>({...t,acct:e.target.value})));
-          }} style={{width:"100%",padding:"10px 12px",borderRadius:8,border:"1px solid "+D.border,background:D.panel2,color:D.text,fontSize:13,outline:"none"}}>
+          <select value={acct} onChange={e=>setAcct(e.target.value)} style={{width:"100%",padding:"10px 12px",borderRadius:8,border:"1px solid "+D.border,background:D.panel2,color:D.text,fontSize:13,outline:"none"}}>
             {ACCT_TYPES.map(t=><option key={t}>{t}</option>)}
           </select>
         </div>
@@ -584,6 +583,8 @@ export default function App(){
   const [showTrade,setShowTrade]=useState(false);
   const [showCsvImport,setShowCsvImport]=useState(false);
   const [livePrices,setLivePrices]=useState({});
+  const [liveRate,setLiveRate]=useState(null);
+  const usdRate=liveRate||FX;
   const [priceStatus,setPriceStatus]=useState("loading");
   const [lastUpdated,setLastUpdated]=useState(null);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(()=>window.innerWidth<760);
@@ -710,6 +711,12 @@ export default function App(){
     const tickers=[...new Set(trades.map(t=>t.ticker))];
     if(!tickers.length)return;
     const results={};
+    let rate=null;
+    try{
+      const r=await fetch("https://api.kraken.com/0/public/Ticker?pair=GBPUSD",{signal:AbortSignal.timeout(5000)});
+      const v=parseFloat(Object.values((await r.json()).result||{})[0]?.c?.[0]);
+      if(v>0)rate=v;
+    }catch(e){}
     await Promise.all(tickers.map(async tk=>{
       // Crypto via Kraken
       if(["SOL","BTC","ETH"].includes(tk)){
@@ -729,7 +736,7 @@ export default function App(){
         if(d&&d.c>0)results[tk]={price:d.c,prev:d.pc,changePct:d.dp,gbp:false};
       }catch(e){}
     }));
-    if(Object.keys(results).length){setLivePrices(results);setLastUpdated(new Date());setPriceStatus(isMarketOpen()?"live":"closed");}
+    if(Object.keys(results).length){if(rate)setLiveRate(rate);setLivePrices(results);setLastUpdated(new Date());setPriceStatus(isMarketOpen()?"live":"closed");}
     else setPriceStatus("error");
   },[trades]);
 
@@ -760,9 +767,11 @@ export default function App(){
       const live=livePrices[p.ticker];
       const avgCostGBP=p.shares>0?p.totalCostGBP/p.buys.reduce((s,b)=>s+b.shares,0):0;
       const toGBP=p.currency==="GBP"?1:1/FX;
-      // Feeds quote in GBP (Kraken) or USD (Finnhub); convert into the currency the position was logged in
-      const livePrice=live?live.price*(live.gbp?1:1/FX)/toGBP:p.buys[p.buys.length-1]?.price||0;
-      const liveValueGBP=p.shares*livePrice*toGBP;
+      // Feeds quote in GBP (Kraken) or USD (Finnhub). Value uses the live rate; cost keeps the fixed FX rate
+      const lastBuy=p.buys[p.buys.length-1]?.price||0;
+      const priceGBP=live?(live.gbp?live.price:live.price/usdRate):lastBuy*toGBP;
+      const livePrice=!live?lastBuy:p.currency==="GBP"?priceGBP:priceGBP*usdRate;
+      const liveValueGBP=p.shares*priceGBP;
       const costBasisGBP=p.shares*avgCostGBP;
       const openPnL=liveValueGBP-costBasisGBP;
       const openPct=costBasisGBP>0?openPnL/costBasisGBP*100:0;
@@ -811,7 +820,7 @@ export default function App(){
     const worst=sells.reduce((b,t)=>(!b||t.pnl<b.pnl)?t:b,null);
 
     return{openPos,byAcct,sells,wins,losses,totalRealisedPnL,winRate,avgWin,avgLoss,profitFactor,totalValue,totalCost,totalOpenPnL,totalOpenPct,totalInvested,totalPnL,monthlyArr,best,worst};
-  },[trades,livePrices]);
+  },[trades,livePrices,usdRate]);
 
   const css=`
     @import url(https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap);
@@ -871,7 +880,7 @@ export default function App(){
             <div style={{fontSize:9,color:D.text3,textTransform:"uppercase",letterSpacing:"0.1em",fontWeight:600,marginBottom:8}}>Portfolio</div>
             <div style={{fontFamily:D.mono,fontWeight:700,fontSize:18,color:D.text,letterSpacing:"-0.3px",marginBottom:4}}>{gbp(analytics.totalValue)}</div>
             <div style={{display:"flex",alignItems:"center",gap:6}}>
-              <span style={{fontFamily:D.mono,fontSize:11,fontWeight:600,color:analytics.totalOpenPnL>=0?D.green:D.red}}>{analytics.totalOpenPnL>=0?"+":""}{gbp(analytics.totalOpenPnL)}</span>
+              <span style={{fontFamily:D.mono,fontSize:11,fontWeight:600,color:analytics.totalOpenPnL>=0?D.green:D.red}}>{analytics.totalOpenPnL>=0?"+":"-"}{gbp(analytics.totalOpenPnL)}</span>
               <span style={{fontSize:9,padding:"1px 6px",borderRadius:20,fontWeight:600,background:analytics.totalOpenPct>=0?D.greenBg:D.redBg,color:analytics.totalOpenPct>=0?D.green:D.red,border:"1px solid "+(analytics.totalOpenPct>=0?D.greenBd:D.redBd)}}>{pct(analytics.totalOpenPct)}</span>
             </div>
           </div>
@@ -939,11 +948,11 @@ export default function App(){
               </div>
               <div style={{textAlign:"right"}}>
                 <div style={{fontSize:9,color:D.text3,textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:2}}>Open P&L</div>
-                <div style={{fontFamily:D.mono,fontWeight:700,fontSize:13,color:analytics.totalOpenPnL>=0?D.green:D.red}}>{analytics.totalOpenPnL>=0?"+":""}{gbp(analytics.totalOpenPnL)}</div>
+                <div style={{fontFamily:D.mono,fontWeight:700,fontSize:13,color:analytics.totalOpenPnL>=0?D.green:D.red}}>{analytics.totalOpenPnL>=0?"+":"-"}{gbp(analytics.totalOpenPnL)}</div>
               </div>
               <div style={{textAlign:"right"}}>
                 <div style={{fontSize:9,color:D.text3,textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:2}}>Closed P&L</div>
-                <div style={{fontFamily:D.mono,fontWeight:700,fontSize:13,color:analytics.totalRealisedPnL>=0?D.green:D.red}}>{analytics.totalRealisedPnL>=0?"+":""}{gbp(analytics.totalRealisedPnL)}</div>
+                <div style={{fontFamily:D.mono,fontWeight:700,fontSize:13,color:analytics.totalRealisedPnL>=0?D.green:D.red}}>{analytics.totalRealisedPnL>=0?"+":"-"}{gbp(analytics.totalRealisedPnL)}</div>
               </div>
             </>}
             <div style={{display:"flex",gap:8}}>
@@ -971,8 +980,9 @@ export default function App(){
 
           {/* Empty state */}
           {tab==="networth"&&(
-            <NetWorth key={user.id} userId={user.id} positions={analytics.openPos} livePrices={livePrices}
-              ready={tradesLoaded&&(!trades.length||priceStatus==="live"||priceStatus==="closed")}
+            <NetWorth key={user.id} userId={user.id} positions={analytics.openPos} livePrices={livePrices} liveRate={liveRate}
+              ready={tradesLoaded&&(!trades.length||(liveRate!=null&&(priceStatus==="live"||priceStatus==="closed")))}
+              pricesIn={priceStatus==="live"||priceStatus==="closed"}
               hide={hideAmounts} setHide={setHideAmounts}/>
           )}
 
@@ -997,9 +1007,9 @@ export default function App(){
             <div>
               <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:10,marginBottom:16}}>
                 <Kpi label="Portfolio Value" value={gbp(analytics.totalValue)} color={D.indigo} accent={D.indigo} size={18} glow/>
-                <Kpi label="Open P&L" value={(analytics.totalOpenPnL>=0?"+":"")+gbp(analytics.totalOpenPnL)} sub={pct(analytics.totalOpenPct)} color={analytics.totalOpenPnL>=0?D.green:D.red} accent={analytics.totalOpenPnL>=0?D.green:D.red}/>
-                <Kpi label="Closed P&L" value={(analytics.totalRealisedPnL>=0?"+":"")+gbp(analytics.totalRealisedPnL)} sub={analytics.sells.length+" closed trades"} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
-                <Kpi label="Total P&L" value={(analytics.totalPnL>=0?"+":"")+gbp(analytics.totalPnL)} sub="open + closed" color={analytics.totalPnL>=0?D.green:D.red} accent={analytics.totalPnL>=0?D.green:D.red}/>
+                <Kpi label="Open P&L" value={(analytics.totalOpenPnL>=0?"+":"-")+gbp(analytics.totalOpenPnL)} sub={pct(analytics.totalOpenPct)} color={analytics.totalOpenPnL>=0?D.green:D.red} accent={analytics.totalOpenPnL>=0?D.green:D.red}/>
+                <Kpi label="Closed P&L" value={(analytics.totalRealisedPnL>=0?"+":"-")+gbp(analytics.totalRealisedPnL)} sub={analytics.sells.length+" closed trades"} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
+                <Kpi label="Total P&L" value={(analytics.totalPnL>=0?"+":"-")+gbp(analytics.totalPnL)} sub="open + closed" color={analytics.totalPnL>=0?D.green:D.red} accent={analytics.totalPnL>=0?D.green:D.red}/>
               </div>
 
               <div style={{display:"grid",gridTemplateColumns:"1.5fr 1fr",gap:16,marginBottom:16}}>
@@ -1026,7 +1036,7 @@ export default function App(){
                           </div>
                           <div style={{textAlign:"right"}}>
                             <div style={{fontFamily:D.mono,fontWeight:600,fontSize:13,color:D.text}}>{gbp(p.liveValueGBP)}</div>
-                            <div style={{fontFamily:D.mono,fontSize:10,color:p.openPnL>=0?D.green:D.red,marginTop:1}}>{p.openPnL>=0?"+":""}{gbp(p.openPnL)} ({pct(p.openPct)})</div>
+                            <div style={{fontFamily:D.mono,fontSize:10,color:p.openPnL>=0?D.green:D.red,marginTop:1}}>{p.openPnL>=0?"+":"-"}{gbp(p.openPnL)} ({pct(p.openPct)})</div>
                           </div>
                         </div>
                         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
@@ -1064,7 +1074,7 @@ export default function App(){
                       <div key={acct} style={{background:D.panel,borderRadius:12,border:"1px solid "+D.border,borderLeft:"3px solid "+ac,padding:"14px 18px",boxShadow:D.s1}}>
                         <div style={{fontSize:9,color:ac,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:6}}>{acct}</div>
                         <div style={{fontFamily:D.mono,fontWeight:700,fontSize:17,color:D.text,marginBottom:4}}>{gbp(data.value)}</div>
-                        <div style={{fontFamily:D.mono,fontSize:11,color:data.pnl>=0?D.green:D.red}}>{data.pnl>=0?"+":""}{gbp(data.pnl)} ({pct(pct2)})</div>
+                        <div style={{fontFamily:D.mono,fontSize:11,color:data.pnl>=0?D.green:D.red}}>{data.pnl>=0?"+":"-"}{gbp(data.pnl)} ({pct(pct2)})</div>
                       </div>
                     );
                   })}
@@ -1116,7 +1126,7 @@ export default function App(){
               <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,marginBottom:16}}>
                 <Kpi label="Win Rate" value={analytics.winRate.toFixed(1)+"%"} sub={analytics.wins.length+"W / "+analytics.losses.length+"L"} color={analytics.winRate>=50?D.green:D.red} accent={analytics.winRate>=50?D.green:D.red} size={22}/>
                 <Kpi label="Profit Factor" value={analytics.profitFactor?analytics.profitFactor.toFixed(2):"N/A"} sub=">1.0 is profitable" color={analytics.profitFactor>1?D.green:D.red} accent={analytics.profitFactor>1?D.green:D.red} size={22}/>
-                <Kpi label="Total Closed P&L" value={(analytics.totalRealisedPnL>=0?"+":"")+gbp(analytics.totalRealisedPnL)} sub="all closed positions" color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red} size={22}/>
+                <Kpi label="Total Closed P&L" value={(analytics.totalRealisedPnL>=0?"+":"-")+gbp(analytics.totalRealisedPnL)} sub="all closed positions" color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red} size={22}/>
               </div>
               <div style={{display:"grid",gridTemplateColumns:"1.5fr 1fr",gap:16,marginBottom:16}}>
                 <div style={{background:D.panel,borderRadius:14,border:"1px solid "+D.border,padding:"20px 22px",boxShadow:D.s2}}>
@@ -1164,7 +1174,7 @@ export default function App(){
                     </div>
                     <div style={{display:"flex",alignItems:"center"}}><span style={{fontSize:10,padding:"2px 7px",borderRadius:20,background:D.panel2,border:"1px solid "+D.border,color:D.text3}}>{p.acct}</span></div>
                     <div style={{display:"flex",alignItems:"center",fontFamily:D.mono,fontSize:12,fontWeight:600,color:D.text}}>{gbp(p.liveValueGBP)}</div>
-                    <div style={{display:"flex",alignItems:"center",fontFamily:D.mono,fontSize:11,color:p.openPnL>=0?D.green:D.red}}>{p.openPnL>=0?"+":""}{gbp(p.openPnL)}</div>
+                    <div style={{display:"flex",alignItems:"center",fontFamily:D.mono,fontSize:11,color:p.openPnL>=0?D.green:D.red}}>{p.openPnL>=0?"+":"-"}{gbp(p.openPnL)}</div>
                     <div style={{display:"flex",alignItems:"center",fontFamily:D.mono,fontSize:11,color:p.openPct>=0?D.green:D.red}}>{pct(p.openPct)}</div>
                     <div style={{display:"flex",alignItems:"center"}}>
                       <span style={{fontSize:9,padding:"2px 7px",borderRadius:20,fontWeight:600,background:p.changePct>=0?D.greenBg:D.redBg,color:p.changePct>=0?D.green:D.red,border:"1px solid "+(p.changePct>=0?D.greenBd:D.redBd)}}>
@@ -1235,8 +1245,8 @@ export default function App(){
               <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:10,marginBottom:16}}>
                 <Kpi label="Total Invested" value={gbp(analytics.totalInvested)} sub="all buy trades" color={D.text2}/>
                 <Kpi label="Current Value" value={gbp(analytics.totalValue)} color={D.indigo} accent={D.indigo}/>
-                <Kpi label="Open P&L" value={(analytics.totalOpenPnL>=0?"+":"")+gbp(analytics.totalOpenPnL)} color={analytics.totalOpenPnL>=0?D.green:D.red} accent={analytics.totalOpenPnL>=0?D.green:D.red}/>
-                <Kpi label="Realised P&L" value={(analytics.totalRealisedPnL>=0?"+":"")+gbp(analytics.totalRealisedPnL)} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
+                <Kpi label="Open P&L" value={(analytics.totalOpenPnL>=0?"+":"-")+gbp(analytics.totalOpenPnL)} color={analytics.totalOpenPnL>=0?D.green:D.red} accent={analytics.totalOpenPnL>=0?D.green:D.red}/>
+                <Kpi label="Realised P&L" value={(analytics.totalRealisedPnL>=0?"+":"-")+gbp(analytics.totalRealisedPnL)} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
               </div>
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16,marginBottom:16}}>
                 <div style={{background:D.panel,borderRadius:14,border:"1px solid "+D.border,padding:"20px 22px",boxShadow:D.s2}}>
@@ -1268,7 +1278,7 @@ export default function App(){
                         {l:"Shares",v:p.shares.toFixed(2)},
                         {l:"Avg Cost",v:(p.currency==="GBP"?"£":"$")+p.avgCostGBP.toFixed(2)},
                         {l:"Live Price",v:(p.currency==="GBP"?"£":"$")+p.livePrice.toFixed(2)},
-                        {l:"Open P&L",v:(p.openPnL>=0?"+":"")+gbp(p.openPnL),c:p.openPnL>=0?D.green:D.red},
+                        {l:"Open P&L",v:(p.openPnL>=0?"+":"-")+gbp(p.openPnL),c:p.openPnL>=0?D.green:D.red},
                       ].map(m=>(
                         <div key={m.l} style={{display:"flex",justifyContent:"space-between",padding:"4px 0"}}>
                           <span style={{fontSize:10,color:D.text3}}>{m.l}</span>
@@ -1287,7 +1297,7 @@ export default function App(){
             <div>
               <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,marginBottom:16}}>
                 <Kpi label="Total Trades" value={String(trades.length)} color={D.text2}/>
-                <Kpi label="Realised P&L" value={(analytics.totalRealisedPnL>=0?"+":"")+gbp(analytics.totalRealisedPnL)} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
+                <Kpi label="Realised P&L" value={(analytics.totalRealisedPnL>=0?"+":"-")+gbp(analytics.totalRealisedPnL)} color={analytics.totalRealisedPnL>=0?D.green:D.red} accent={analytics.totalRealisedPnL>=0?D.green:D.red}/>
                 <Kpi label="Win Rate" value={analytics.winRate.toFixed(1)+"%"} color={analytics.winRate>=50?D.green:D.red} accent={analytics.winRate>=50?D.green:D.red}/>
               </div>
               <div style={{background:D.panel,borderRadius:14,border:"1px solid "+D.border,boxShadow:D.s2,overflow:"hidden"}}>
@@ -1306,7 +1316,7 @@ export default function App(){
                       <div style={{fontFamily:D.mono,fontSize:10,color:D.text2}}>{t.shares?.toLocaleString()}</div>
                       <div style={{fontFamily:D.mono,fontSize:10,color:D.text2}}>{t.currency==="GBP"?"£":"$"}{t.price?.toFixed(2)}</div>
                       <div style={{fontFamily:D.mono,fontSize:10,fontWeight:t.pnl!=null?600:400,color:t.pnl!=null?t.pnl>=0?D.green:D.red:D.text3}}>
-                        {t.pnl!=null?(t.pnl>=0?"+":"")+gbp(t.pnl):t.act==="BUY"?"open":"-"}
+                        {t.pnl!=null?(t.pnl>=0?"+":"-")+gbp(t.pnl):t.act==="BUY"?"open":"-"}
                       </div>
                       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                         <span style={{fontSize:10,color:D.text3,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1}}>{t.notes||"-"}</span>

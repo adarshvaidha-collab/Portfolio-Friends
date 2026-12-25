@@ -273,7 +273,7 @@ function Items({items,onChange,money,hide}){
 }
 
 // -- PAGE ------------------------------------------------------
-export default function NetWorth({userId,positions,livePrices,ready,hide,setHide}){
+export default function NetWorth({userId,positions,livePrices,liveRate,pricesIn,ready,hide,setHide}){
   const key="networth:"+userId;
   const [state,setState]=useState(()=>load(key));
   const [saveError,setSaveError]=useState(false);
@@ -358,6 +358,7 @@ export default function NetWorth({userId,positions,livePrices,ready,hide,setHide
       <button style={button} aria-pressed={hide} onClick={()=>setHide(!hide)}>{hide?"Show amounts":"Hide amounts"}</button>
     </div>
     {saveError&&<p role="alert" style={{color:D.amber,fontSize:13,marginBottom:12}}>Your changes couldn't be saved in this browser. They'll be lost when you close the page.</p>}
+    {pricesIn&&positions.length>0&&!liveRate&&<p style={{color:D.amber,fontSize:13,marginBottom:12}}>No live exchange rate, so $ prices convert at {FX}. Today's net worth won't be added to your history.</p>}
     {unpriced.length>0&&<p style={{color:D.amber,fontSize:13,marginBottom:12}}>No live price for {unpriced.join(", ")}. Totals use your last buy price instead.</p>}
 
     <div style={grid(170)}>
@@ -413,7 +414,7 @@ export default function NetWorth({userId,positions,livePrices,ready,hide,setHide
 
     {m.holdings.length>0&&<section style={card}>
       <Title>Holdings and position sizing</Title>
-      <p style={{fontSize:12,color:MUTED,marginBottom:10}}>Pick a category for each holding. Tap a ticker for its live chart. $ and £ use a fixed rate of {FX}.</p>
+      <p style={{fontSize:12,color:MUTED,marginBottom:10}}>Pick a category for each holding. Tap a ticker for its live chart. {liveRate?`Values use the live rate of $${liveRate.toFixed(4)} to £1.`:""} $ costs convert at {FX}.</p>
       <div style={{overflowX:"auto"}}>
         <table style={{borderCollapse:"collapse",width:"100%",fontSize:12}}>
           <thead><tr>{["Ticker","Quantity","Avg entry $","Avg entry £","Cost","Value","P&L","Return","Weight","Category","Non-US","Size check"].map((h,i)=><th key={h} scope="col" style={{...th,textAlign:i?"right":"left"}}>{h}</th>)}</tr></thead>
